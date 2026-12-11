@@ -293,3 +293,6 @@ dialog .detail-body { display: grid; grid-template-columns: minmax(0,1fr) minmax
   content: ""; position: absolute; top: 11px; width: 9px; height: 9px;
   border: 1.5px solid currentColor; border-right: 0; border-bottom: 0; transform: rotate(45deg);
 }
+
+.style-management-row strong{overflow-wrap:anywhere}.style-management-actions{margin-left:auto}.style-rename{flex-basis:100%}.style-rename input{width:min(100%,260px)}
+@media(max-width:700px){nav[aria-label="管理"]{grid-template-columns:repeat(2,minmax(0,1fr))}}

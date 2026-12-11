@@ -2,14 +2,14 @@ import {parsePNG, splitTags, tagKey} from './parser.js'
 import {presetStyles} from './styles.js'
 import {createBackup, readBackup} from './backup.js'
 const $ = s => document.querySelector(s)
-const labels={library:'图片库',tags:'标签库',artists:'画师串',quality:'质量词规则',blocked:'画师词屏蔽',backup:'备份与恢复'}
+const labels={library:'图片库',tags:'标签库',artists:'画师串',styles:'风格标签管理',quality:'质量词规则',blocked:'画师词屏蔽',backup:'备份与恢复'}
 const categories={'':'未分类',subject:'主体',scene:'场景',style:'风格',artist:'画师',other:'其他'}
 const samples=[
   {name:'霜夜来信',style:'冷调幻想',positive:'silver hair, snow, portrait, 1.2::artist: winterglass::, masterpiece',negative:'lowres, blurry',params:{model:'NovelAI Diffusion V4',seed:402612,steps:28}},
   {name:'林间旧径',style:'森系氛围',positive:'misty forest, stone gate, overgrown, artist: fernlight',negative:'lowres, blurry',params:{model:'NovelAI Diffusion V4',seed:114681,steps:28}},
   {name:'霓虹雨季',style:'赛博霓虹',positive:'neon lights, rainy street, night, artist: orchidline',negative:'lowres, blurry',params:{model:'NovelAI Diffusion V4',seed:922104,steps:28}}
 ].map((x,i)=>({...x,id:'sample-'+i,sample:i,created:3-i,characters:[[],[]],raw:{}}))
-let items=[], state={quality:[],categories:{},chain:[],saved:[],hiddenSamples:[],blockedArtists:[],artistStyles:{}}, view='library', selected, tagQuery='', tagCategory='', showQuality=false
+let items=[], state={quality:[],categories:{},chain:[],saved:[],hiddenSamples:[],blockedArtists:[],artistStyles:{},styleOrder:[],hiddenPresetStyles:[]}, view='library', selected, tagQuery='', tagCategory='', showQuality=false
 const urls=new Map()
 const promptLabels={positive:'正面提示词',negative:'负面提示词'}
 let tagSide='positive', tagStyle='', inspectedArtist=null, selecting=false, deleting=false, visibleIds=[], detailSaving=false
@@ -64,14 +64,16 @@ function styleOptions(styles){
   return styles.map(style=>'<option value="'+esc(style)+'">'+esc(style)+'</option>').join('')
 }
 function availableStyles(){
-  return [...new Set([...presetStyles,...imageStyles(),...Object.values(state.artistStyles).flat(),...(state.customStyles||[])])]
+  const existing=new Set([...presetStyles.filter(style=>!state.hiddenPresetStyles.includes(style)),...imageStyles(),
+    ...Object.values(state.artistStyles).flat(),...(state.customStyles||[])])
+  return [...state.styleOrder.filter(style=>existing.delete(style)),...existing]
 }
 function canonicalStyle(value){
   const trimmed=value.trim()
   return availableStyles().find(style=>tagKey(style)===tagKey(trimmed))??trimmed
 }
 async function rememberStyle(style){
-  if(!style||presetStyles.includes(style)||(state.customStyles||[]).includes(style)) return true
+  if(!style||(presetStyles.includes(style)&&!state.hiddenPresetStyles.includes(style))||(state.customStyles||[]).includes(style)) return true
   state.customStyles=[...(state.customStyles||[]),style]
   if(await saveState()) return true
   state.customStyles=state.customStyles.filter(value=>value!==style)
@@ -147,6 +149,83 @@ function artistTagActions(tag){
 function renderTagList(){
   $('#tag-list').innerHTML=catalog(tagSide,all().filter(e=>!tagStyle||stylesOf(e).includes(tagStyle))).filter(({tag})=>!isQuality(tag)&&tagKey(tag).includes(tagKey(tagQuery))&&(!tagCategory||(category(tag,tagSide)||'none')===tagCategory)).map(({tag,count,styles})=>'<div class="rule"><div><span>'+esc(tag)+' <small class="muted">· '+count+' 张</small></span>'+(styles.size?'<div class="row tag-styles">'+[...styles].map(style=>'<span class="badge">'+esc(style)+'</span>').join('')+'</div>':'')+'</div><div class="row"><select aria-label="标签分类" data-category="'+esc(tag)+'">'+choices(tag,tagSide)+'</select>'+artistTagActions(tag)+'<button class="secondary" data-quality="'+esc(tag)+'">设为质量词</button></div></div>').join('')||'<p class="muted">没有符合条件的标签</p>'
 }
+let editingStyle=null, savingStyleChange=false
+function renderStyles(){
+  const styles=availableStyles()
+  const counts=new Map()
+  for(const entry of all()){
+    for(const style of new Set(stylesOf(entry))) counts.set(style,(counts.get(style)||0)+1)
+  }
+  const rows=styles.map((style,index)=>{
+    const controls='<div class="row style-management-actions"><button class="secondary" data-shift-style="'+esc(style)+'" data-step="-1" aria-label="上移 '+esc(style)+'" '+(index===0?'disabled':'')+'>↑</button><button class="secondary" data-shift-style="'+esc(style)+'" data-step="1" aria-label="下移 '+esc(style)+'" '+(index===styles.length-1?'disabled':'')+'>↓</button><button class="secondary" data-edit-style="'+esc(style)+'">改名</button><button class="danger" data-delete-style="'+esc(style)+'">删除</button></div>'
+    return '<div class="rule style-management-row"><div><strong>'+esc(style)+'</strong> <span class="muted">'+(counts.get(style)||0)+' 张图片</span></div>'+controls+
+      (editingStyle===style?'<form id="rename-style-form" class="row style-rename"><input name="newStyle" required maxlength="60" value="'+esc(style)+'" aria-label="新的风格名称"><button class="primary">保存名称</button><button type="button" class="secondary" data-cancel-style-edit>取消</button></form>':'')+'</div>'
+  }).join('')
+  $('#styles').innerHTML=title('风格标签管理','改名、删除或调整标签顺序。排序会用于导入时的标签选项和各页的风格筛选。')+
+    '<div class="panel">'+(rows||'<p class="muted">还没有风格标签。你可以在导入图片时新增。</p>')+'</div>'
+}
+async function saveStyleChanges(next,changes=[]){
+  if(savingStyleChange) return false
+  savingStyleChange=true
+  try{
+    const conn=await db
+    await new Promise((resolve,reject)=>{
+      const tx=conn.transaction(['images','settings'],'readwrite')
+      for(const entry of changes) tx.objectStore('images').put(entry)
+      tx.objectStore('settings').put(next,'main')
+      tx.oncomplete=resolve
+      tx.onabort=()=>reject(tx.error)
+    })
+    const changed=new Map(changes.map(entry=>[entry.id,entry]))
+    items=[...items.map(entry=>{
+      const updated=changed.get(entry.id)
+      changed.delete(entry.id)
+      return updated??entry
+    }),...changed.values()]
+    state=next
+    return true
+  }catch{toast('风格标签保存失败，请重试');return false}
+  finally{savingStyleChange=false}
+}
+async function shiftStyle(style,step){
+  const order=availableStyles(), index=order.indexOf(style), next=index+step
+  if(index<0||next<0||next>=order.length) return
+  order.splice(index,1)
+  order.splice(next,0,style)
+  if(!await saveStyleChanges({...state,styleOrder:order})) return
+  render()
+  const control=[...document.querySelectorAll('[data-shift-style]')].find(button=>button.dataset.shiftStyle===style&&Number(button.dataset.step)===step)
+  if(control&&!control.disabled) control.focus({preventScroll:true})
+  else [...document.querySelectorAll('[data-edit-style]')].find(button=>button.dataset.editStyle===style)?.focus({preventScroll:true})
+}
+async function changeStyle(style,replacement){
+  const order=availableStyles()
+  if(!order.includes(style)||style===replacement) return
+  if(replacement&&order.some(name=>name!==style&&tagKey(name)===tagKey(replacement))){toast('已存在同名风格标签');return}
+  const replace=values=>[...new Set(values.flatMap(value=>value===style?(replacement?[replacement]:[]):[value]))]
+  const affected=all().filter(entry=>stylesOf(entry).includes(style))
+  const artistStyles=Object.fromEntries(Object.entries(state.artistStyles).map(([key,values])=>[key,replace(values)]))
+  const artistCount=Object.values(state.artistStyles).filter(values=>values.includes(style)).length
+  if(!replacement&&!confirm('删除风格「'+style+'」？将从 '+affected.length+' 张图片和 '+artistCount+' 个画师的风格中移除。')) return
+  const changed=affected.map(entry=>({...entry,styles:replace(stylesOf(entry))}))
+  const customStyles=replace(state.customStyles||[])
+  if(replacement&&!customStyles.includes(replacement)) customStyles.push(replacement)
+  const hiddenPresetStyles=presetStyles.includes(style)?[...new Set([...state.hiddenPresetStyles,style])]:state.hiddenPresetStyles
+  const next={...state,artistStyles,customStyles,hiddenPresetStyles,styleOrder:replace(order)}
+  if(!await saveStyleChanges(next,changed)) return
+  const filter=$('#style-filter')
+  if(filter.value===style){
+    if(replacement&&!Array.from(filter.options).some(option=>option.value===replacement)) filter.add(new Option(replacement,replacement))
+    filter.value=replacement
+  }
+  if(tagStyle===style) tagStyle=replacement
+  const artistFilter=artistStyleFilters.get(style)
+  artistStyleFilters.delete(style)
+  if(artistFilter&&replacement) artistStyleFilters.set(replacement,artistFilter)
+  editingStyle=null
+  render()
+  toast(replacement?'已更新风格名称':'已删除风格标签')
+}
 function renderQuality(){
   $('#quality').innerHTML=title('质量词规则','被标记的质量词将从标签视图中自动隐藏，原始提示词仍可查看。')+'<div class="panel stack"><form class="row" id="quality-form"><input name="tag" required placeholder="输入质量词，例如 masterpiece" aria-label="质量词"><button class="primary">添加规则</button></form><div>'+state.quality.map(t=>'<div class="rule"><span>'+esc(t)+'</span><button class="secondary" data-restore="'+esc(t)+'">取消屏蔽</button></div>').join('')+(state.quality.length?'':'<p class="muted">还没有规则。导入图片后，也可以从提取出的标签里选择质量词。</p>')+'</div></div>'
 }
@@ -207,7 +286,7 @@ async function restoreArchive(file){
       positive:{...settings.promptCategories?.positive,...state.promptCategories.positive},
       negative:{...settings.promptCategories?.negative,...state.promptCategories.negative}
     }}
-    for(const key of ['quality','hiddenSamples','blockedArtists','customStyles']) merged[key]=unite(state[key],settings[key])
+    for(const key of ['quality','hiddenSamples','blockedArtists','customStyles','hiddenPresetStyles','styleOrder']) merged[key]=unite(state[key],settings[key])
     if(!state.chain.length){
       merged.chain=list(settings.chain)
       merged.chainWeights={...settings.chainWeights}
@@ -361,7 +440,7 @@ function renderArtists(){
   if(mobileOpen) $('#artist-composer-sheet').innerHTML=composer
   if($('#artist-gallery').open && inspectedArtist) renderArtistGallery(indexed)
 }
-function render(){({library:renderLibrary,tags:renderTags,artists:renderArtists,quality:renderQuality,blocked:renderBlockedArtists,backup:renderBackup})[view]()}
+function render(){({library:renderLibrary,tags:renderTags,artists:renderArtists,quality:renderQuality,blocked:renderBlockedArtists,backup:renderBackup,styles:renderStyles})[view]()}
 function navigate(next){
   view=next
   for(const key of Object.keys(labels)) $('#'+key).hidden=key!==view
@@ -371,7 +450,7 @@ function navigate(next){
     if(active) button.setAttribute('aria-current','page')
     else button.removeAttribute('aria-current')
   })
-  $('.crumb').textContent=['quality','blocked','backup'].includes(view)?'管理':'工作台'
+  $('.crumb').textContent=['styles','quality','blocked','backup'].includes(view)?'管理':'工作台'
   $('#page-label').textContent=labels[view]
   render()
 }
@@ -717,6 +796,14 @@ document.addEventListener('click',async event=>{
   if(!button) return
   const d=button.dataset
   if(d.view) return navigate(d.view)
+  if(d.shiftStyle) return shiftStyle(d.shiftStyle,Number(d.step))
+  if(d.deleteStyle) return changeStyle(d.deleteStyle,'')
+  if(d.editStyle||'cancelStyleEdit' in d){
+    editingStyle=d.editStyle||null
+    renderStyles()
+    $('#rename-style-form input')?.select()
+    return
+  }
   if(button.id==='backup-download') return downloadArchive()
   if(button.id==='backup-pick') return $('#backup-file').click()
   if(deleting) return
@@ -844,6 +931,11 @@ document.addEventListener('submit',async event=>{
   event.preventDefault()
   const form=event.target
   if(form.id==='artist-style-form') return saveArtistStyles(form)
+  if(form.id==='rename-style-form'){
+    const name=new FormData(form).get('newStyle').trim()
+    if(!name||/[,，、]/.test(name)){toast('请输入一个风格名称，名称中不要包含逗号或顿号');return}
+    return changeStyle(editingStyle,name)
+  }
   if(form.id==='import-form'){
     const individual=form.elements.mode.value==='individual'
     if(event.submitter!==$('#import-confirm')||$('#import-confirm').disabled||(individual&&!reviewingImport)) return
