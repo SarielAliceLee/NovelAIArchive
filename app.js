@@ -15,7 +15,7 @@ const promptLabels={positive:'正面提示词',negative:'负面提示词'}
 let tagSide='positive', tagStyle='', inspectedArtist=null, selecting=false, deleting=false, visibleIds=[], detailSaving=false
 const selection=new Set()
 const artistStyleFilters=new Map()
-let artistStyleMatch='any', blockedArtistQuery=''
+let artistStyleMatch='any', blockedArtistQuery='', quickArtistStyle=''
 state.promptCategories={positive:{},negative:{}}
 state.chainWeights={}
 const esc = s=>String(s??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]))
@@ -382,11 +382,11 @@ function renderArtistGallery(indexed=artistImageIndex()){
 function eligibleArtistWords(entries,styleMatches){
   const filtered=catalog('positive',entries.filter(entry=>styleMatches(stylesOf(entry))))
   const counts=new Map(filtered.map(entry=>[tagKey(entry.tag),entry.count]))
-  return catalog('positive',entries).flatMap(({tag,count})=>{
+  return catalog('positive',entries).flatMap(({tag,count,styles})=>{
     if(category(tag,'positive')!=='artist'||isQuality(tag)||isBlockedArtist(tag)) return []
     const custom=artistStyleOverrides(tag)
     const visibleCount=custom?(styleMatches(custom)?count:0):counts.get(tagKey(tag))
-    return visibleCount?[{tag,visibleCount,custom}]:[]
+    return visibleCount?[{tag,visibleCount,custom,effective:custom??[...styles]}]:[]
   })
 }
 function randomArtistChain(words){
@@ -408,9 +408,15 @@ function renderArtists(){
   const words=eligibleArtistWords(indexed.map(({entry})=>entry),styleMatches)
   const randomButton='<button class="secondary" type="button" data-random-chain '+(words.length<3?'disabled':'')+'>随机组串</button>'+
     (words.length<3?'<span class="muted">至少需要 3 个可用画师词。</span>':'')
-  const artistRows=words.map(({tag,visibleCount,custom})=>{
+  const options=availableStyles()
+  if(!options.includes(quickArtistStyle)) quickArtistStyle=''
+  const quickSelector='<label class="row artist-quick-picker">快捷打标签<select id="artist-quick-style"><option value="">选择风格</option>'+styleOptions(options)+'</select></label>'
+  const artistRows=words.map(({tag,visibleCount,custom,effective})=>{
+    const assigned=effective.includes(quickArtistStyle)
+    const quickAction=quickArtistStyle?'<button class="artist-quick-toggle" type="button" data-quick-artist-style="'+esc(tag)+'" aria-label="'+(assigned?'取消':'添加')+' '+esc(quickArtistStyle)+' · '+esc(tag)+'"><span aria-hidden="true">'+(assigned?'−':'+')+'</span> '+(assigned?'取消':'添加')+' '+esc(quickArtistStyle)+'</button>':''
+
     const styles=custom?.length?'<span class="muted artist-manual-styles" title="'+esc(custom.join('、'))+'">'+esc(custom.join(' · '))+'</span>':''
-    return '<div class="artist-word"><button class="artist-word-name" data-inspect-tag="'+esc(tag)+'" title="'+esc(tag)+'"><span>'+esc(tag)+'</span><small>'+visibleCount+' 张</small>'+styles+'</button><button class="artist-word-copy" type="button" data-copy-artist="'+esc(tag)+'" aria-label="复制 '+esc(tag)+'" title="复制画师词"><span class="copy-glyph" aria-hidden="true"></span></button><button class="artist-word-toggle" data-chain="'+esc(tag)+'" aria-label="'+(hasChainTag(tag)?'从当前组合移除':'加入当前组合')+'" title="'+(hasChainTag(tag)?'从当前组合移除':'加入当前组合')+'">'+(hasChainTag(tag)?'−':'+')+'</button></div>'
+    return '<div class="artist-word"><button class="artist-word-name" data-inspect-tag="'+esc(tag)+'" title="'+esc(tag)+'"><span>'+esc(tag)+'</span><small>'+visibleCount+' 张</small>'+styles+'</button><button class="artist-word-copy" type="button" data-copy-artist="'+esc(tag)+'" aria-label="复制 '+esc(tag)+'" title="复制画师词"><span class="copy-glyph" aria-hidden="true"></span></button><button class="artist-word-toggle" data-chain="'+esc(tag)+'" aria-label="'+(hasChainTag(tag)?'从当前组合移除':'加入当前组合')+'" title="'+(hasChainTag(tag)?'从当前组合移除':'加入当前组合')+'">'+(hasChainTag(tag)?'−':'+')+'</button>'+quickAction+'</div>'
   }).join('')
   const savedRows=state.saved.map((combo,i)=>{
     const total=findArtistImages(indexed,combo.tags), matches=total.filter(entry=>styleMatches(stylesOf(entry)))
@@ -432,11 +438,12 @@ function renderArtists(){
   const mobileOpen=$('#artist-composer-dialog').open
   $('#artists').innerHTML=title('画师串','按风格找画师和组合，点名称查看用过它的图片。')+
     '<div class="artist-workspace"><div class="artist-browse">'+renderArtistFilters()+
-    '<div class="collection"><h2>画师词</h2></div><div class="panel">'+(artistRows?'<div class="artist-word-grid">'+artistRows+'</div>':'<p class="muted">当前风格下没有画师词。可以在标签库中把正面提示词分类为「画师」。</p>')+'</div>'+
+    '<div class="collection"><h2>画师词</h2>'+quickSelector+'</div><div class="panel">'+(artistRows?'<div class="artist-word-grid">'+artistRows+'</div>':'<p class="muted">当前风格下没有画师词。可以在标签库中把正面提示词分类为「画师」。</p>')+'</div>'+
     '<div class="collection"><h2>已保存组合</h2></div><div class="panel">'+(savedRows||'<p class="muted">'+(artistStyleFilters.size?'当前风格下没有关联的已保存组合。':'还没有保存的画师组合。')+'</p>')+'</div>'+
     '<p class="muted artist-match-note">组合中的画师词都出现在同一张图的正面提示词里，就计为关联。</p></div>'+
     '<div id="artist-composer-slot">'+(mobileOpen?'':composer)+'</div></div>'+
     '<div class="artist-composer-dock"><button type="button" class="primary" data-open-composer>当前组合 <span>· '+state.chain.length+' 个词</span></button></div>'
+  $('#artist-quick-style').value=quickArtistStyle
   if(mobileOpen) $('#artist-composer-sheet').innerHTML=composer
   if($('#artist-gallery').open && inspectedArtist) renderArtistGallery(indexed)
 }
@@ -734,18 +741,40 @@ async function updateArtistBlock(tag,blocked){
   }finally{artistBlockSaving=false}
 }
 let workingArtistReferences=false
+async function setManualArtistStyles(tag,styles){
+  const key=tagKey(tag), previous=artistStyleOverrides(tag)
+  state.artistStyles={...state.artistStyles}
+  if(styles===undefined) delete state.artistStyles[key]
+  else state.artistStyles={...state.artistStyles,[key]:styles}
+  if(await saveState()) return true
+  if(artistStyleOverrides(tag)===styles){
+    if(previous===undefined) delete state.artistStyles[key]
+    else state.artistStyles={...state.artistStyles,[key]:previous}
+  }
+  return false
+}
 async function saveArtistStyles(form,reset=false){
   const tag=inspectedArtist?.tag
-  if(!tag) return
-  const previous=state.artistStyles
-  const key=tagKey(tag)
-  state.artistStyles={...previous}
-  if(reset) delete state.artistStyles[key]
-  else Object.defineProperty(state.artistStyles,key,{value:readStyles(form),enumerable:true,configurable:true,writable:true})
-  if(!await saveState()){state.artistStyles=previous;return}
+  if(!tag||!await setManualArtistStyles(tag,reset?undefined:readStyles(form))) return
   form?.remove()
   renderArtists()
   toast(reset?'已恢复使用图片风格':'已保存画师风格')
+}
+async function toggleQuickArtistStyle(button){
+  const tag=button.dataset.quickArtistStyle, style=quickArtistStyle
+  if(!style||button.disabled) return
+  const labels=artistStyleOverrides(tag)??[...new Set(findArtistImages(artistImageIndex(),[tag]).flatMap(stylesOf))]
+  const adding=!labels.includes(style)
+  const next=adding?[...labels,style]:labels.filter(label=>label!==style)
+  button.disabled=true
+  if(!await setManualArtistStyles(tag,next)){button.disabled=false;return}
+  if(view==='artists'){
+    renderArtists()
+    const control=[...document.querySelectorAll('[data-quick-artist-style]')].find(el=>el.dataset.quickArtistStyle===tag)
+    const focus=control??$('#artist-quick-style')
+    focus.focus({preventScroll:true})
+  }
+  toast((adding?'已添加「':'已取消「')+style+'」')
 }
 async function addArtistReferences(files,tag){
   if(!tag||!files.length||workingArtistReferences) return
@@ -809,6 +838,7 @@ document.addEventListener('click',async event=>{
   if(deleting) return
   if(d.unblockArtist) return updateArtistBlock(d.unblockArtist,false)
   if('addStyle' in d) return addCustomStyles(button)
+  if(d.quickArtistStyle) return toggleQuickArtistStyle(button)
   if(d.artistStyle){
     const style=d.artistStyle, current=artistStyleFilters.get(style)
     if(current==='exclude') artistStyleFilters.delete(style)
@@ -989,6 +1019,7 @@ document.addEventListener('change',async event=>{
   const el=event.target
   if(el.id==='style-filter'||el.id==='sort') renderLibrary()
   if(el.name==='mode'&&el.form?.id==='import-form') updateImportMode()
+  if(el.id==='artist-quick-style'){quickArtistStyle=el.value;renderArtists();$('#artist-quick-style').focus({preventScroll:true})}
   if(el.id==='artist-match'){artistStyleMatch=el.value;renderArtists();$('#artist-match').focus({preventScroll:true})}
   if(el.id==='tag-style'){tagStyle=el.value;renderTagList()}
   if(el.id==='tag-category'){tagCategory=el.value;renderTagList()}

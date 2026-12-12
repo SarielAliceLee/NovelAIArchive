@@ -296,3 +296,4 @@ dialog .detail-body { display: grid; grid-template-columns: minmax(0,1fr) minmax
 
 .style-management-row strong{overflow-wrap:anywhere}.style-management-actions{margin-left:auto}.style-rename{flex-basis:100%}.style-rename input{width:min(100%,260px)}
 @media(max-width:700px){nav[aria-label="管理"]{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.artist-quick-picker{font-size:.875rem;color:var(--muted)}.artist-quick-picker select{max-width:100%}.artist-word:has(.artist-quick-toggle){flex-wrap:wrap}.artist-quick-toggle{flex:1 0 100%;min-height:44px;padding:5px 8px;border-top:1px solid var(--line);border-radius:0 0 8px 8px;background:var(--surface);color:var(--accent);text-align:left;font-size:.8125rem;overflow-wrap:anywhere}.artist-quick-toggle:hover{background:var(--accent-soft)}
